@@ -1,0 +1,19 @@
+// A local stand-in keeps the provider test independent of network access
+// and Spring's Gradle version requirements. The main class is a lazy value.
+plugins {
+    id 'java'
+}
+
+def mainFile = layout.buildDirectory.file('mainClass.txt')
+def resolveMain = tasks.register('resolveMainClassName') {
+    outputs.file(mainFile)
+    doLast {
+        mainFile.get().asFile.text = 'demo.Store'
+    }
+}
+tasks.register('bootRun', JavaExec) {
+    dependsOn(resolveMain)
+    mainClass.set(providers.provider { mainFile.get().asFile.text })
+    classpath = sourceSets.main.runtimeClasspath
+    doFirst { throw new GradleException('Only the provider may launch the service') }
+}

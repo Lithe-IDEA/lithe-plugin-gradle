@@ -263,6 +263,67 @@ try {
 
   }
 
+  if (!process.argv.includes("--test-results-only")) {
+    await check("Spring Boot services use the owning module's main class, classpath and debug options", async () => {
+      const declaration = buildSystem.run.find((entry) => entry.id === "spring-boot");
+      assert.equal(declaration?.execution, "service");
+      assert.equal(declaration.debug.configurationType, "java");
+      const spring = join(scratch, "spring");
+      cpSync(resolve("test", "fixtures", "spring"), spring, { recursive: true });
+      const outputFile = join(scratch, "spring-model.json");
+      await run(spring, buildSystem.model.arguments, { outputFile }, [...STRICT, "--offline"]);
+      const report = JSON.parse(readFileSync(outputFile, "utf8"));
+      assert.equal(report.targets.length, 1);
+      const target = report.targets[0];
+      const api = report.projects.find(({ name }) => name === "api");
+      assert.equal(target.project, api.path);
+      assert.equal(target.name, "api");
+      assert.deepEqual(target.tags, declaration.fromTargets.tags);
+      assert.equal(report.tasks.find((task) => task.project === api.path && task.name === "bootRun").execution, "service");
+      const client = new BackendClient({
+        jar: join(pluginDir, "lib", "lithe-gradle-run-provider.jar"),
+        timeoutMs: COMMAND_TIMEOUT_MS,
+      });
+      try {
+        await client.initialize(realpathSync(spring), { buildVersion: 1 });
+        const request = {
+          buildSystemID: "gradle", root: ".", run: declaration.id, operationID: "service",
+          environment: {}, options: {}, tool: { executable: resolve(gradle) },
+          optionArguments: ["--offline", "--warning-mode=fail", "--gradle-user-home", gradleUserHome],
+          project: { name: api.name, path: "api", properties: api.properties },
+          target: { name: target.name, tags: target.tags, path: "api" },
+          userArguments: ["--server.port=0"],
+          launchOptions: {
+            execution: "service", runtimeArguments: ["-ea"], arguments: ["--spring.profiles.active=test"],
+            environment: { SPRING_PROFILES_ACTIVE: "dev,test" },
+            debug: { target: { host: "127.0.0.1", port: 5012 } },
+          },
+        };
+        const launch = await client.request("lithe/build/prepareRun", request);
+        assert.equal(launch.workingDirectory, "api");
+        const [runtime, debuggerOption, ...args] = launch.arguments;
+        assert.equal(runtime, "-ea");
+        assert.match(debuggerOption, /^-agentlib:jdwp=.*address=127\.0\.0\.1:5012$/);
+        const output = execFileSync("java", args, {
+          cwd: join(spring, launch.workingDirectory), timeout: 10_000, encoding: "utf8",
+        });
+        assert.equal(output.trim(), "--spring.profiles.active=test --server.port=0");
+        assert.equal(launch.environment.SPRING_PROFILES_ACTIVE, "dev,test");
+        const withMain = (entrypoint) => client.request("lithe/build/prepareRun", {
+          ...request, operationID: "main", launchOptions: { ...request.launchOptions, entrypoint },
+        });
+        await assert.rejects(withMain("-version"), /main class/);
+        const selected = await withMain("demo.OtherApplication");
+        assert.equal(selected.arguments.at(-3), "demo.OtherApplication");
+        await assert.rejects(client.request("lithe/build/prepareRun", {
+          ...request, operationID: "missing", project: { name: "root", path: "." },
+        }), /[Ss]ervice|Spring Boot/);
+      } finally {
+        await client.close();
+      }
+    });
+  }
+
   await check("Current File builds and launches the selected Gradle Java source", async () => {
     assert.ok(buildSystem.run.some((entry) => entry.entrypoints && entry.debug?.configurationType === "java"),
       "Gradle must handle current-file Run and Debug through its build provider");

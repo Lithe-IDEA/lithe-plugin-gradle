@@ -24,7 +24,7 @@
     {
       "id": "gradle",
       "displayName": "Gradle",
-      "icon": { "path": "icons/gradle.svg" },
+      "icon": { "path": "icons/gradle.svg", "mode": "original" },
       "detection": {
         "markers": ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"],
         "nesting": "outermost"
@@ -113,7 +113,38 @@
         "mayUseNetwork": true
       },
       "run": [
-        { "id": "java-main", "source": "provider", "entrypoints": true, "debug": { "configurationType": "java" } },
+        {
+          "id": "spring-boot", "source": "provider",
+          "editor": {
+            "displayName": "Spring Boot",
+            "icon": {
+              "path": "icons/spring-boot.svg",
+              "mode": "original"
+            },
+            "environmentFields": [
+              {
+                "variable": "SPRING_PROFILES_ACTIVE",
+                "displayName": "Active profiles"
+              }
+            ],
+            "entrypointTitle": "Main class",
+            "runtimeArgumentsTitle": "VM options"
+          },
+          "fromTargets": { "tags": ["spring-boot"] },
+          "execution": "service", "debug": { "configurationType": "java" }
+        },
+        {
+          "id": "java-main",
+          "source": "provider",
+          "entrypoints": true,
+          "debug": {
+            "configurationType": "java"
+          },
+          "editor": {
+            "displayName": "Application",
+            "runtimeArgumentsTitle": "VM options"
+          }
+        },
         {
           "id": "task",
           "fromTasks": { "templates": ["gradle-task"], "executions": ["application"] },
@@ -193,7 +224,7 @@
       "description": "A Java project built with Gradle.",
       "section": "project",
       "order": 30,
-      "icon": { "path": "icons/gradle.svg" },
+      "icon": { "path": "icons/gradle.svg", "mode": "original" },
       "fields": [
         {
           "id": "gradleDsl",

@@ -29,6 +29,7 @@ import javax.tools.ToolProvider;
 /** Discovers Java entrypoints and delegates their compilation and runtime classpath to Gradle. */
 public final class RunProvider {
     private static final String RUN = "java-main";
+    private static final String SPRING = "spring-boot";
     private static final int MAX_SOURCE_BYTES = 4 * 1024 * 1024;
     private static final int MAX_EXPORT_BYTES = 1024 * 1024;
     private static final int PROGRESS_CHARS = 8 * 1024;
@@ -141,13 +142,27 @@ public final class RunProvider {
     private Map<String, Object> prepare(Map<String, Object> params, CallContext context) throws IOException {
         String root = Json.string(params, "root");
         Path instance = buildRoot(root);
-        Map<String, Object> options = Json.object(params.get("launchOptions"));
-        Map<String, Object> entrypoint = Json.object(Json.parse(Json.string(options, "entrypoint")));
-        String file = Json.string(entrypoint, "file");
-        String main = Json.string(entrypoint, "mainClass");
-        if (!mainClasses(instance, file).contains(main)) {
-            throw failure("gradle.run.mainChanged", "The selected main method has changed. Choose Current File again.",
-                    "所选主方法已更改。请重新从当前文件启动。");
+        Map<String, Object> options = params.get("launchOptions") instanceof Map
+                ? Json.object(params.get("launchOptions")) : Map.of();
+        String selection;
+        String main = null;
+        if (SPRING.equals(Json.string(params, "run"))) {
+            selection = "-Dlithe.bootProject=" + bootProject(params, instance);
+            main = Json.string(options, "entrypoint");
+            if (main != null && main.isBlank()) main = null;
+            if (main != null && !javax.lang.model.SourceVersion.isName(main)) {
+                throw failure("gradle.run.invalidMain", "Enter a fully qualified main class name.",
+                        "请填写主类的完全限定名。");
+            }
+        } else {
+            Map<String, Object> entrypoint = Json.object(Json.parse(Json.string(options, "entrypoint")));
+            String file = Json.string(entrypoint, "file");
+            main = Json.string(entrypoint, "mainClass");
+            if (!mainClasses(instance, file).contains(main)) {
+                throw failure("gradle.run.mainChanged", "The selected main method has changed. Choose Current File again.",
+                        "所选主方法已更改。请重新从当前文件启动。");
+            }
+            selection = "-Dlithe.runFile=" + workspace.resolve(file);
         }
 
         var environment = new LinkedHashMap<>(System.getenv());
@@ -159,7 +174,7 @@ public final class RunProvider {
         Path output = Files.createTempFile("lithe-gradle-java-run-", ".json");
         try {
             command.addAll(List.of("--init-script", initScript.toString(), "-Dlithe.runOutput=" + output,
-                    "-Dlithe.runFile=" + workspace.resolve(file), "-Dlithe.runLocale=" + (chinese ? "zh" : "en"),
+                    selection, "-Dlithe.bootMainOverride=" + (main != null), "-Dlithe.runLocale=" + (chinese ? "zh" : "en"),
                     ":lithePrepareJavaRun"));
             var result = context.run(command, new Processes.Options().directory(instance).environment(environment)
                     .maxOutputBytes(64 * 1024).onStdout(text -> progress(context, text)).onStderr(text -> progress(context, text)));
@@ -171,10 +186,30 @@ public final class RunProvider {
                 throw failure("gradle.run.invalidClasspath", "Gradle did not return a valid runtime classpath.",
                         "Gradle 未返回有效的运行类路径。");
             }
-            return launch(root, main, params, options, Json.object(Json.parse(Files.readString(output))));
+            var exported = Json.object(Json.parse(Files.readString(output)));
+            if (main == null) {
+                main = Json.string(exported, "mainClass");
+                if (main == null || main.isBlank() || main.startsWith("-") || main.startsWith("@")) {
+                    throw failure("gradle.run.missingMain", "Select a Spring Boot main class in your Gradle build.",
+                            "请在 Gradle 构建中指定 Spring Boot 主类。");
+                }
+            }
+            return launch(root, main, params, options, exported);
         } finally {
             Files.deleteIfExists(output);
         }
+    }
+
+    private Path bootProject(Map<String, Object> params, Path instance) throws IOException {
+        var project = Json.object(params.get("project"));
+        var target = Json.object(params.get("target"));
+        String path = Json.string(project, "path");
+        if (path != null && path.equals(Json.string(target, "path")) && strings(target.get("tags")).contains(SPRING)) {
+            Path module = workspace.resolve(path).toRealPath();
+            if (module.startsWith(instance) && Files.isDirectory(module)) return module;
+        }
+        throw failure("gradle.run.invalidService", "Reload the project and select a Spring Boot service.",
+                "请重新加载项目并选择 Spring Boot 服务。");
     }
 
     private Map<String, Object> launch(String root, String main, Map<String, Object> params, Map<String, Object> options,
