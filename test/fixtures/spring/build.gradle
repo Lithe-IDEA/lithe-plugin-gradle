@@ -1,0 +1,2 @@
+// A same-named task without the plugin is an ordinary task.
+tasks.register('bootRun', JavaExec)

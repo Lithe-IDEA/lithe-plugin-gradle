@@ -90,7 +90,7 @@ def contentRoots = { project, String owner, List roots, Set seen ->
     }
 }
 
-def projectTasks = { project, String owner, List tasks ->
+def projectTasks = { project, String owner, List tasks, List targets ->
     // Looking a task up creates it if it was only registered, as an import
     // into an IDE does; the model then lists what `gradle tasks --all` lists.
     // The names are a snapshot, so a task that creates others is safe.
@@ -105,7 +105,14 @@ def projectTasks = { project, String owner, List tasks ->
         }
         entry.category = ['Tasks', task.group ? task.group.toString() : 'other']
         if (task instanceof JavaExec) {
-            entry.execution = 'application'
+            if (task.name == 'bootRun' && project.pluginManager.hasPlugin('org.springframework.boot')) {
+                // Spring can resolve the main class from compiled classes. Never
+                // force its Provider or build the project during model import.
+                entry.execution = 'service'
+                targets << [project: owner, name: project.name, tags: ['spring-boot']]
+            } else {
+                entry.execution = 'application'
+            }
         }
         entry.properties = [path: isRoot(project) ? task.name : task.path]
         tasks << entry
@@ -116,6 +123,7 @@ if (modelOutput != null) {
     gradle.projectsEvaluated { build ->
         List projects = []
         List tasks = []
+        List targets = []
         List roots = []
         Set seen = new HashSet()
         build.rootProject.allprojects.each { project ->
@@ -147,13 +155,14 @@ if (modelOutput != null) {
             entry.properties = values
             projects << entry
             contentRoots(project, owner, roots, seen)
-            projectTasks(project, owner, tasks)
+            projectTasks(project, owner, tasks, targets)
         }
         modelDocument.putAll([
             format: 'litheBuildModel',
             version: 0,
             projects: projects,
             tasks: tasks,
+            targets: targets,
             contentRoots: roots,
         ])
     }

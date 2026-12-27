@@ -1,5 +1,5 @@
-// Export only the evaluated Gradle source set that owns the selected Java
-// file. Its runtime FileCollection supplies both files and their build tasks.
+// Export the selected source set or Spring Boot service. Gradle owns the
+// classpath, compilation and main class resolution. Lithe owns the process.
 import groovy.json.JsonOutput
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -15,46 +15,75 @@ if (gradle.parent != null) {
 def properties = gradle.startParameter.systemPropertiesArgs
 String output = properties['lithe.runOutput']
 String source = properties['lithe.runFile']
-if (output == null || source == null) {
+String service = properties['lithe.bootProject']
+// For an explicit main class only the runtime classpath is needed. Gradle's
+// automatic discovery can fail when the module contains multiple applications.
+boolean resolveBootMain = service != null && properties['lithe.bootMainOverride'] != 'true'
+if (output == null || (source == null) == (service == null)) {
     return
 }
-File file = new File(source).canonicalFile
 boolean chinese = properties['lithe.runLocale'] == 'zh'
 
 gradle.projectsEvaluated { build ->
     def root = build.rootProject
-    List owners = []
-    root.allprojects.each { project ->
-        project.extensions.findByName('sourceSets')?.each { sourceSet ->
-            if (sourceSet.java.srcDirs.any { file.toPath().startsWith(it.canonicalFile.toPath()) }
-                    && sourceSet.java.contains(file)) {
-                owners << [project, sourceSet]
+    def project
+    def runtime
+    JavaExec bootRun
+    if (service != null) {
+        def directory = new File(service).canonicalFile
+        def modules = root.allprojects.findAll { it.projectDir.canonicalFile == directory }
+        if (modules.size() != 1 || !modules.first().pluginManager.hasPlugin('org.springframework.boot')
+                || !(modules.first().tasks.findByName('bootRun') instanceof JavaExec)) {
+            throw new GradleException(chinese ? '未找到所选模块的 Spring Boot 服务。请重新加载项目。' :
+                'No Spring Boot service in the selected module. Reload the project.')
+        }
+        project = modules.first()
+        bootRun = project.tasks.getByName('bootRun')
+        runtime = bootRun.classpath
+    } else {
+        File file = new File(source).canonicalFile
+        List owners = []
+        root.allprojects.each { candidate ->
+            candidate.extensions.findByName('sourceSets')?.each { sourceSet ->
+                if (sourceSet.java.srcDirs.any { file.toPath().startsWith(it.canonicalFile.toPath()) }
+                        && sourceSet.java.contains(file)) {
+                    owners << [candidate, sourceSet]
+                }
             }
         }
+        if (owners.size() != 1) {
+            String message = chinese ? '请选择仅属于一个 Gradle 源集的 Java 文件：' :
+                'Select a Java file belonging to exactly one Gradle source set: '
+            throw new GradleException(message + file.name)
+        }
+        project = owners.first()[0]
+        runtime = owners.first()[1].runtimeClasspath
     }
-    if (owners.size() != 1) {
-        String message = chinese ? '请选择仅属于一个 Gradle 源集的 Java 文件：' :
-            'Select a Java file belonging to exactly one Gradle source set: '
-        throw new GradleException(message + file.name)
-    }
-    def (project, sourceSet) = owners.first()
     String projectPath = root.projectDir.toPath().relativize(project.projectDir.toPath()).toString()
         .replace(File.separator, '/')
     if (projectPath == '..' || projectPath.startsWith('../')) {
         throw new GradleException(chinese ? '所选 Gradle 项目位于构建根目录之外。' :
             'The selected Gradle project is outside the build root.')
     }
-    def runtime = sourceSet.runtimeClasspath
     def buildDirectory = project.layout.buildDirectory
     root.tasks.register('lithePrepareJavaRun') {
         dependsOn(runtime)
+        if (resolveBootMain) {
+            // Include providers such as resolveMainClassName without executing
+            // the long-lived JavaExec action inside the Gradle daemon.
+            dependsOn(bootRun.taskDependencies.getDependencies(bootRun))
+        }
         doLast {
             List<File> files = runtime.files as List
             String classpath = files.collect { it.absolutePath }.join(File.pathSeparator)
             if (classpath.length() > 20_000) {
                 classpath = manifestClasspath(files, buildDirectory.dir('lithe/java-run').get().asFile)
             }
-            new File(output).setText(JsonOutput.toJson([classpath: classpath, project: projectPath ?: '.']), 'UTF-8')
+            def report = [classpath: classpath, project: projectPath ?: '.']
+            if (resolveBootMain) {
+                report.mainClass = bootRun.mainClass.get()
+            }
+            new File(output).setText(JsonOutput.toJson(report), 'UTF-8')
         }
     }
 }
