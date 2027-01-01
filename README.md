@@ -110,7 +110,7 @@ vendor/lithe-plugin-sdk-java/                         # 固定版本的官方 Ja
 io.github.lithe-idea.gradle-build/icons/              # 工具窗口和工具栏图标（来源见 NOTICE）
 io.github.lithe-idea.gradle-build/templates/java/     # New Project 的 Gradle Java 项目模板（Kotlin/Groovy DSL、示例代码）
 test/fixtures/multi/                                  # 两个子项目的示例构建，供集成测试使用
-scripts/package.mjs                                   # 打包成 dist/gradle-build-<版本>-{darwin,windows}.zip
+scripts/package.mjs                                   # 打包成 dist/gradle-build-<版本>-{darwin,linux,windows}.zip
 scripts/test.mjs                                      # 用真实 Gradle 运行清单里的命令并检查输出
 scripts/test-backend.mjs                              # 经 stdio 驱动后端 jar，测试 languageImport.settings（不需要 Gradle）
 .github/workflows/ci.yml                              # PR 时打包、用 Gradle 7.6 和 9.6.1 测试，并用 Lithe Store 的规则检查
@@ -128,6 +128,8 @@ GRADLE=/path/to/gradle node scripts/test.mjs
 ```
 
 只验证测试报告回归时可运行 `GRADLE=/path/to/gradle node scripts/test.mjs --test-results-only`；它连续运行两次相同测试，检查第二次报告刷新且测试类没有重新编译。
+
+CI 在 ARM64 Ubuntu 上打包一次，两个 CPU 架构和两个 Gradle 版本都从同一份 Linux ZIP 解压测试。
 
 测试使用临时工作区和独立的 Gradle User Home，每个 Gradle 命令最多运行 120 秒，结束时有界停止该测试的守护进程并清理临时目录。
 每次运行都使用 `--no-daemon`；初始化脚本自己的运行还带 `--warning-mode=fail`，出现弃用警告即失败。
