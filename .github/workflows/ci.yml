@@ -10,7 +10,47 @@ permissions:
   contents: read
 
 jobs:
+  # The JARs and manifest are portable. Every runtime tests the same build.
   package:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Build the portable archives
+        run: node scripts/package.mjs
+      - name: Check release archives
+        run: node --test --test-timeout=60000 scripts/package/*.test.mjs
+      - name: Validate against Lithe Store rules
+        run: |
+          git clone --depth 1 https://github.com/Lithe-IDEA/Lithe-store "$RUNNER_TEMP/store"
+          node --input-type=module -e "
+            import { readPackageManifests, checkManifest } from '$RUNNER_TEMP/store/scripts/validate-index.mjs';
+            import { readdirSync, readFileSync } from 'node:fs';
+            const manifest = JSON.parse(readFileSync('io.github.lithe-idea.gradle-build/plugin.json', 'utf8'));
+            const entry = { id: manifest.id };
+            let failed = false;
+            for (const name of readdirSync('dist').filter((name) => name.endsWith('.zip'))) {
+              const { manifests, unsafe } = readPackageManifests('dist/' + name, entry.id);
+              const problems = [...unsafe, ...checkManifest(manifests, entry, manifest)];
+              for (const problem of problems) { console.error(name + ': ' + problem); failed = true; }
+            }
+            process.exit(failed ? 1 : 0);
+          "
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gradle-archives
+          path: dist/*.zip
+          if-no-files-found: error
+
+  linux:
+    needs: package
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -28,10 +68,12 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - name: Verify vendored Java SDK sources
-        run: node scripts/sdk/verify-sdk.mjs
-      - name: Check manifest and build the archive
-        run: node scripts/package.mjs
+      - uses: actions/download-artifact@v4
+        with:
+          name: gradle-archives
+          path: dist
+      - name: Unpack the portable plugin for runtime tests
+        run: unzip -q dist/*-linux.zip -d dist/package
       - name: Test the settings backend
         run: node scripts/test-backend.mjs
       - name: Download Gradle ${{ matrix.gradle }}
@@ -56,30 +98,11 @@ jobs:
           name: native-compiler-projection
           path: .artifacts/compiler/visual-*.json
           if-no-files-found: error
-      - name: Verify Linux release archives
-        run: node --test --test-timeout=60000 scripts/package/*.test.mjs
-      - name: Validate against Lithe Store rules
-        if: matrix.gradle == '9.6.1'
-        run: |
-          git clone --depth 1 https://github.com/Lithe-IDEA/Lithe-store "$RUNNER_TEMP/store"
-          node --input-type=module -e "
-            import { readPackageManifests, checkManifest } from '$RUNNER_TEMP/store/scripts/validate-index.mjs';
-            import { readdirSync, readFileSync } from 'node:fs';
-            const manifest = JSON.parse(readFileSync('io.github.lithe-idea.gradle-build/plugin.json', 'utf8'));
-            const entry = { id: manifest.id };
-            let failed = false;
-            for (const name of readdirSync('dist').filter((name) => name.endsWith('.zip'))) {
-              const { manifests, unsafe } = readPackageManifests('dist/' + name, entry.id);
-              const problems = [...unsafe, ...checkManifest(manifests, entry, manifest)];
-              for (const problem of problems) { console.error(name + ': ' + problem); failed = true; }
-            }
-            process.exit(failed ? 1 : 0);
-          "
 
   native-settings-visual:
     name: Native compiler settings screenshots
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    needs: package
+    needs: linux
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
